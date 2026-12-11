@@ -1,0 +1,304 @@
+import sys
+import re
+import math
+from collections import deque
+
+class TrainInfo:
+    def __init__(self, name, cat, start_trk, pos, min_steps):
+        self.name = name
+        self.cat = cat
+        self.start_trk = start_trk
+        self.pos = pos
+        self.min_steps = min_steps
+        self.entered = 0
+        self.ang = 0.0
+        self.trk = start_trk
+        self.done = False
+        self.plat = 0
+        self.arr_sec = 0
+
+def get_angle(p1, p2):
+    dx = p2[0] - p1[0]
+    dy = p2[1] - p1[1]
+    if dx == 0 and dy == 0:
+        return 0.0
+    g = math.gcd(abs(dx), abs(dy))
+    dx //= g
+    dy //= g
+    val = math.degrees(math.atan2(dx, dy))
+    if val < 0.0:
+        val += 360.0
+    if val >= 360.0:
+        val = 0.0
+    return val
+
+def solve():
+    lines = [ln.strip() for ln in sys.stdin.read().splitlines() if ln.strip()]
+    if not lines:
+        return
+
+    n = int(lines[0])
+    segs = [None]
+    for i in range(1, n + 1):
+        x1, y1, x2, y2 = map(int, lines[i].split())
+        segs.append(((x1, y1), (x2, y2)))
+
+    raw_trains = []
+    for cat in range(3):
+        line = lines[n + 1 + cat]
+        if line != 'NULL':
+            for tname, tnum in re.findall(r'([A-Z]+)(\d+)', line):
+                raw_trains.append((tname, cat, int(tnum)))
+
+    target_name = lines[n + 4]
+
+    term_set = set()
+    found = False
+    for a in range(1, n + 1):
+        if found:
+            break
+        pa1, pa2 = segs[a]
+        for b in range(a + 1, n + 1):
+            if found:
+                break
+            pb1, pb2 = segs[b]
+            for c in range(b + 1, n + 1):
+                pc1, pc2 = segs[c]
+                deg = {}
+                for pt in (pa1, pa2, pb1, pb2, pc1, pc2):
+                    deg[pt] = deg.get(pt, 0) + 1
+                if len(deg) == 3 and all(v == 2 for v in deg.values()):
+                    term_set = {a, b, c}
+                    found = True
+                    break
+
+    rem_adj = {}
+    for tid in range(1, n + 1):
+        if tid in term_set:
+            continue
+        u, v = segs[tid]
+        rem_adj.setdefault(u, []).append((tid, v))
+        rem_adj.setdefault(v, []).append((tid, u))
+
+    junc_groups = []
+    seen_j = set()
+    for v0, nbrs in rem_adj.items():
+        cnt = len(nbrs)
+        for i in range(cnt):
+            e1, v1 = nbrs[i]
+            if v1 <= v0:
+                continue
+            for j in range(i + 1, cnt):
+                e2, v2 = nbrs[j]
+                if v2 <= v0 or v2 == v1:
+                    continue
+                for e3, v3 in rem_adj[v1]:
+                    if v3 <= v0 or v3 == v2 or e3 == e1 or e3 == e2:
+                        continue
+                    for e4, v4 in rem_adj[v2]:
+                        if v4 == v3 and e4 not in (e1, e2, e3):
+                            key = tuple(sorted((e1, e2, e3, e4)))
+                            if key not in seen_j:
+                                seen_j.add(key)
+                                junc_groups.append(key)
+
+    junc_groups.sort()
+
+    pos_kind = []
+    pos_pts = []
+    pos_track = []
+    pos_num = []
+    track_to_pos = [0] * (n + 1)
+
+    t_pts = set()
+    for tid in term_set:
+        t_pts.add(segs[tid][0])
+        t_pts.add(segs[tid][1])
+        track_to_pos[tid] = 0
+    pos_kind.append(2)
+    pos_pts.append(t_pts)
+    pos_track.append(0)
+    pos_num.append(min(term_set))
+
+    used_tracks = set(term_set)
+    for grp in junc_groups:
+        pid = len(pos_kind)
+        j_pts = set()
+        for tid in grp:
+            j_pts.add(segs[tid][0])
+            j_pts.add(segs[tid][1])
+            track_to_pos[tid] = pid
+            used_tracks.add(tid)
+        pos_kind.append(1)
+        pos_pts.append(j_pts)
+        pos_track.append(0)
+        pos_num.append(grp[0])
+
+    for tid in range(1, n + 1):
+        if tid not in used_tracks:
+            pid = len(pos_kind)
+            track_to_pos[tid] = pid
+            pos_kind.append(0)
+            pos_pts.append({segs[tid][0], segs[tid][1]})
+            pos_track.append(tid)
+            pos_num.append(tid)
+
+    total_pos = len(pos_kind)
+    adj = [[] for _ in range(total_pos)]
+    for i in range(total_pos):
+        for j in range(i + 1, total_pos):
+            if pos_pts[i] & pos_pts[j]:
+                adj[i].append(j)
+                adj[j].append(i)
+
+    dist = [-1] * total_pos
+    dist[0] = 0
+    q = deque([0])
+    while q:
+        cur = q.popleft()
+        for nxt in adj[cur]:
+            if dist[nxt] == -1:
+                dist[nxt] = dist[cur] + 1
+                q.append(nxt)
+
+    def from_angle(tid, pts):
+        p1, p2 = segs[tid]
+        in1 = p1 in pts
+        in2 = p2 in pts
+        if in1 and not in2:
+            return get_angle(p1, p2)
+        if in2 and not in1:
+            return get_angle(p2, p1)
+        return get_angle(p1, p2)
+
+    def route_angle(cur_p, nxt_p):
+        if pos_kind[nxt_p] == 0:
+            return from_angle(pos_track[nxt_p], pos_pts[cur_p])
+        if pos_kind[cur_p] == 0:
+            return from_angle(pos_track[cur_p], pos_pts[nxt_p])
+        return 0.0
+
+    trains = []
+    query_train = None
+    occ = [0] * total_pos
+    already_in = []
+
+    for tname, cat, tnum in raw_trains:
+        p = track_to_pos[tnum]
+        d = dist[p]
+        tr = TrainInfo(tname, cat, tnum, p, d)
+        if tname == target_name:
+            query_train = tr
+        if d == -1:
+            continue
+        if p == 0:
+            tr.done = True
+            tr.arr_sec = 0
+            already_in.append(tr)
+        else:
+            occ[p] += 1
+            if pos_kind[p] == 1:
+                tr.entered = 0
+                tr.trk = tnum
+                tr.ang = from_angle(tnum, pos_pts[p])
+            else:
+                tr.entered = 0
+                tr.trk = tnum
+                tr.ang = 0.0
+            trains.append(tr)
+
+    if query_train is None or query_train.min_steps == -1:
+        print(-1, end='')
+        return
+
+    plat_no = 0
+    already_in.sort(key=lambda x: (x.cat, x.start_trk))
+    for tr in already_in:
+        plat_no += 1
+        tr.plat = plat_no
+
+    sec = 0
+    while not query_train.done:
+        sec += 1
+        released = [False] * total_pos
+        term_taken = False
+        moved = set()
+
+        while True:
+            pick = None
+            for idx, tr in enumerate(trains):
+                if tr.done or idx in moved or released[tr.pos]:
+                    continue
+
+                cur_p = tr.pos
+                need_d = dist[cur_p] - 1
+                best_nxt = None
+
+                for nxt in adj[cur_p]:
+                    if dist[nxt] != need_d:
+                        continue
+                    if nxt == 0:
+                        if term_taken:
+                            continue
+                    elif pos_kind[nxt] == 1:
+                        if occ[nxt] >= 2:
+                            continue
+                    else:
+                        if occ[nxt] >= 1:
+                            continue
+
+                    rk = (route_angle(cur_p, nxt), pos_num[nxt], nxt)
+                    if best_nxt is None or rk < best_nxt:
+                        best_nxt = rk
+
+                if best_nxt is None:
+                    continue
+
+                nxt_p = best_nxt[2]
+                if pos_kind[cur_p] == 1:
+                    pk = (tr.cat, tr.entered, tr.ang, tr.trk)
+                else:
+                    pk = (tr.cat, 0, from_angle(pos_track[cur_p], pos_pts[nxt_p]), pos_track[cur_p])
+
+                cand = (pk, idx, nxt_p)
+                if pick is None or cand < pick:
+                    pick = cand
+
+            if pick is None:
+                break
+
+            _, idx, nxt_p = pick
+            tr = trains[idx]
+            old_p = tr.pos
+
+            occ[old_p] -= 1
+            released[old_p] = True
+            tr.pos = nxt_p
+            moved.add(idx)
+
+            if nxt_p == 0:
+                term_taken = True
+                tr.done = True
+                plat_no += 1
+                tr.plat = plat_no
+                tr.arr_sec = sec
+            else:
+                occ[nxt_p] += 1
+                if pos_kind[nxt_p] == 1:
+                    tr.entered = sec
+                    if pos_kind[old_p] == 0:
+                        tr.trk = pos_track[old_p]
+                        tr.ang = from_angle(pos_track[old_p], pos_pts[nxt_p])
+                else:
+                    tr.entered = 0
+                    tr.trk = pos_track[nxt_p]
+                    tr.ang = 0.0
+
+        if not moved:
+            break
+
+    delay = query_train.arr_sec - query_train.min_steps
+    print(f"{query_train.plat}P-{delay}sec", end='')
+
+if __name__ == '__main__':
+    solve()
